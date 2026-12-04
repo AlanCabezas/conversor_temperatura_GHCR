@@ -1,0 +1,43 @@
+name: Pytest y publicación en GHCR
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas-y-publicacion:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements.txt
+      - name: Ejecutar Pytest
+        run: python -m pytest -v
+      - name: Construir y verificar el contenedor
+        run: |
+          image="${IMAGE,,}:latest"
+          docker build --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" -t "$image" .
+          docker run -d --name conversor -p 127.0.0.1:8000:8000 "$image"
+          trap 'docker logs conversor; docker rm -f conversor' EXIT
+          curl --fail --retry 8 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8000/ | grep -F 'Conversor de temperatura'
+      - name: Publicar imagen en GHCR
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GHCR_PAT: ${{ secrets.GHCR_PAT }}
+        run: |
+          if [[ -z "$GHCR_PAT" ]]; then
+            echo 'Configura el secreto GHCR_PAT en el repositorio.'
+            exit 1
+          fi
+          printf '%s' "$GHCR_PAT" | docker login ghcr.io -u "$GITHUB_REPOSITORY_OWNER" --password-stdin
+          docker push "${IMAGE,,}:latest"
